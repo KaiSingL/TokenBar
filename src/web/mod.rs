@@ -35,7 +35,7 @@ const FAVICON_SVG: &[u8] = include_bytes!("static/favicon.svg");
 /// Bump when static assets change (sha256 prefix of
 /// icon.svg|favicon.png|favicon.svg|app.js).
 /// Injected as `?v=` so Cloudflare/mobile treat a deploy as a new cache key.
-const ASSET_V: &str = "60f06973dc";
+const ASSET_V: &str = "8d942c401d";
 
 fn static_bytes(body: &'static [u8], content_type: &'static str) -> Response {
     (

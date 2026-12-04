@@ -88,6 +88,42 @@ function remainingReset(baseSec, fetchedAt) {
   return Math.max(0, (Number(baseSec) || 0) - elapsed);
 }
 
+// Absolute reset line: countdown plus the calendar moment it points at,
+// e.g. "resets 2d 13h · Dec 7 09:32". No date suffix when the countdown is
+// 0 (no known reset, e.g. zai 5h).
+const RESET_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function resetLine(baseSec, fetchedAt) {
+  const base = Math.max(0, Math.floor(Number(baseSec) || 0));
+  let line = "resets " + formatReset(remainingReset(base, fetchedAt));
+  if (base > 0) {
+    const d = new Date(fetchedAt + base * 1000);
+    if (!isNaN(d.getTime())) {
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      line += " · " + RESET_MONTHS[d.getMonth()] + " " + d.getDate() + " " + hh + ":" + mm;
+    }
+  }
+  return line;
+}
+
+// Meta row: "last HH:MM:SS · polling in Xs" (web-only countdown). The tail
+// re-renders every second from the tick timer; metaBase carries the steady
+// part so the countdown never re-reads the snapshot.
+let nextPollAt = 0;
+let metaBase = "";
+function paintMeta() {
+  if (!metaBase) return;
+  let tail;
+  if (nextPollAt > 0) {
+    const secs = Math.max(0, Math.ceil((nextPollAt - Date.now()) / 1000));
+    const word = metaBase === "connection error" ? "retrying" : "update";
+    tail = secs > 0 ? ` · ${word} in ${secs}s` : ` · updating…`;
+  } else {
+    tail = "";
+  }
+  metaEl.textContent = metaBase + tail;
+}
+
 function isGoProvider(p) {
   return p === "opencode_go" || p === "open_code_go";
 }
@@ -285,7 +321,8 @@ function render(data, fetchedAt) {
   const refreshing = !!data.is_refreshing;
   liveEl.className = "live " + (refreshing ? "sync" : data.last_refresh ? "" : "idle");
   liveEl.textContent = refreshing ? "sync" : data.last_refresh ? "live" : "idle";
-  metaEl.textContent = `last ${fmtTime(data.last_refresh)} · poll ${intervalSecs}s`;
+  metaBase = `last ${fmtTime(data.last_refresh)}`;
+  paintMeta();
 
   const accounts = data.accounts || [];
   snapshot = { fetchedAt: fetchedAt || Date.now(), accounts };
@@ -317,7 +354,6 @@ function paintCards() {
       body = a.meters.map((m, i) => {
         const pct = Math.max(0, Math.min(100, Number(m.usage_percent) || 0));
         const lv = level(pct);
-        const left = remainingReset(m.reset_in_sec, fetchedAt);
         const hiddenAttr = mask[i] ? ' data-hidden=""' : "";
         return `<div class="meter"${hiddenAttr} data-meter="${i}">
           <div class="meter-row">
@@ -325,7 +361,7 @@ function paintCards() {
             <span class="meter-pct ${lv}">${pct.toFixed(0)}%</span>
           </div>
           <div class="bar"><i class="${lv}" style="width:${pct}%"></i></div>
-          <div class="reset" data-meter="${i}">resets ${escapeHtml(formatReset(left))}</div>
+          <div class="reset" data-meter="${i}">${escapeHtml(resetLine(m.reset_in_sec, fetchedAt))}</div>
         </div>`;
       }).join("");
 
@@ -334,8 +370,6 @@ function paintCards() {
       body = `<div class="note dim">Fetching usage…</div>`;
     } else if (status === "no_session") {
       body = `<div class="note dim">${escapeHtml(a.error || "No session")}</div>`;
-    } else if (status === "not_subscribed") {
-      body = `<div class="note dim">${escapeHtml(a.error || "No OpenCode Go subscription")}</div>`;
     } else if (status === "error") {
       body = `<div class="note bad">${escapeHtml(a.error || "Error")}</div>`;
     }
@@ -437,6 +471,7 @@ cardsEl.addEventListener("keydown", (e) => {
 });
 
 function tickResets() {
+  paintMeta();
   if (!snapshot) return;
   const articles = cardsEl.querySelectorAll(".card");
   snapshot.accounts.forEach((a, ai) => {
@@ -446,8 +481,7 @@ function tickResets() {
     a.meters.forEach((m, mi) => {
       const el = article.querySelector(`.reset[data-meter="${mi}"]`);
       if (!el) return;
-      const left = remainingReset(m.reset_in_sec, snapshot.fetchedAt);
-      el.textContent = "resets " + formatReset(left);
+      el.textContent = resetLine(m.reset_in_sec, snapshot.fetchedAt);
     });
   });
 }
@@ -464,7 +498,8 @@ async function fetchStatus() {
     cardsEl.innerHTML = `<div class="err-page">Could not load status.<br/>${escapeHtml(e.message || e)}</div>`;
     liveEl.className = "live idle";
     liveEl.textContent = "offline";
-    metaEl.textContent = "connection error";
+    metaBase = "connection error";
+    paintMeta();
     schedulePoll(5000);
   }
 }
@@ -472,6 +507,8 @@ async function fetchStatus() {
 function schedulePoll(ms) {
   if (pollTimer) clearTimeout(pollTimer);
   const wait = ms != null ? ms : UI_POLL_MS;
+  nextPollAt = Date.now() + wait;
+  paintMeta();
   pollTimer = setTimeout(fetchStatus, wait);
 }
 

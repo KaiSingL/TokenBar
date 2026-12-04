@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Duration, Local, Utc};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -41,6 +41,19 @@ pub fn format_reset(secs: u64) -> String {
     } else {
         format!("{secs}s")
     }
+}
+
+/// Absolute reset moment, fetched_at + countdown. None when the countdown is
+/// 0 (no known reset, e.g. zai 5h or an already-reset window).
+pub fn reset_moment(fetched_at: DateTime<Utc>, window: &UsageWindow) -> Option<DateTime<Local>> {
+    if window.reset_in_sec == 0 {
+        return None;
+    }
+    Some((fetched_at + Duration::seconds(window.reset_in_sec as i64)).with_timezone(&Local))
+}
+
+pub fn format_reset_date(at: DateTime<Local>) -> String {
+    at.format("%b %-d %H:%M").to_string()
 }
 
 /// Outer height for an account card (includes border rows).
@@ -308,7 +321,8 @@ fn render_meters(
         if row_i >= rows.len() {
             break;
         }
-        render_meter_row(f, rows[row_i], label, window);
+        let at = reset_moment(snapshot.updated_at, window);
+        render_meter_row(f, rows[row_i], label, window, at);
     }
 
     if show_more_indicator {
@@ -337,7 +351,13 @@ fn render_meters(
     }
 }
 
-fn render_meter_row(f: &mut Frame, area: Rect, label: &str, window: &UsageWindow) {
+fn render_meter_row(
+    f: &mut Frame,
+    area: Rect,
+    label: &str,
+    window: &UsageWindow,
+    reset_at: Option<DateTime<Local>>,
+) {
     if area.width < 20 {
         return;
     }
@@ -345,12 +365,15 @@ fn render_meter_row(f: &mut Frame, area: Rect, label: &str, window: &UsageWindow
     let percent = window.usage_percent.clamp(0.0, 100.0);
     let color = usage_color(percent);
     let pct_text = format!("{percent:3.0}%");
-    let reset_text = format!("resets {}", format_reset(window.reset_in_sec));
+    let mut reset_text = format!("resets {}", format_reset(window.reset_in_sec));
+    if let Some(at) = reset_at {
+        reset_text.push_str(&format!(" · {}", format_reset_date(at)));
+    }
 
-    // Fixed columns: label(9) + gap(1) + bar(flex) + gap(1) + pct(4) + gap(2) + reset(~14)
+    // Fixed columns: label(9) + gap(1) + bar(flex) + gap(1) + pct(4) + gap(2) + reset(~30)
     let label_w = 9u16;
     let pct_w = 4u16;
-    let reset_w = reset_text.len().min(16) as u16;
+    let reset_w = reset_text.len().min(30) as u16;
     let gaps = 4u16; // spaces between columns
     let fixed = label_w + pct_w + reset_w + gaps;
     let bar_w = area.width.saturating_sub(fixed).max(4);
@@ -439,6 +462,27 @@ mod tests {
         assert_eq!(format_reset(3_660), "1h 1m");
         assert_eq!(format_reset(86_400), "1d");
         assert_eq!(format_reset(90_000), "1d 1h");
+    }
+
+    #[test]
+    fn test_format_reset_date() {
+        use chrono::TimeZone;
+        let at = Local.with_ymd_and_hms(2026, 12, 7, 9, 32, 0).unwrap();
+        assert_eq!(format_reset_date(at), "Dec 7 09:32");
+        let at = Local.with_ymd_and_hms(2026, 12, 30, 23, 5, 0).unwrap();
+        assert_eq!(format_reset_date(at), "Dec 30 23:05");
+    }
+
+    #[test]
+    fn test_reset_moment_zero_is_none() {
+        let fetched = Utc::now();
+        let w = UsageWindow::new(50.0, 0);
+        assert!(reset_moment(fetched, &w).is_none());
+        let w = UsageWindow::new(50.0, 90_000);
+        assert_eq!(
+            reset_moment(fetched, &w).unwrap(),
+            (fetched + Duration::seconds(90_000)).with_timezone(&Local)
+        );
     }
 
     #[test]
